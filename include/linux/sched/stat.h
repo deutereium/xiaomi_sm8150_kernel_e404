@@ -22,11 +22,6 @@ extern bool single_task_running(void);
 extern unsigned int nr_iowait(void);
 extern unsigned int nr_iowait_cpu(int cpu);
 
-#ifdef CONFIG_SMP
-extern void sched_update_nr_prod(int cpu, long delta, bool inc);
-extern unsigned int sched_get_cpu_util(int cpu);
-extern u64 sched_get_cpu_last_busy_time(int cpu);
-#else
 static inline void sched_update_nr_prod(int cpu, long delta, bool inc)
 {
 }
@@ -38,7 +33,6 @@ static inline u64 sched_get_cpu_last_busy_time(int cpu)
 {
 	return 0;
 }
-#endif
 
 static inline int sched_info_on(void)
 {
