@@ -179,8 +179,7 @@ static void cleanup_symbol_name(char *s)
 	}
 
 	if (!IS_ENABLED(CONFIG_CFI_CLANG) ||
-	    !IS_ENABLED(CONFIG_LTO_CLANG_THIN) ||
-	    CONFIG_CLANG_VERSION >= 130000)
+	    !IS_ENABLED(CONFIG_LTO_CLANG_THIN))
 		return;
 
 	/*
@@ -619,6 +618,7 @@ static unsigned long get_ksymbol_core(struct kallsym_iter *iter)
 	iter->type = kallsyms_get_symbol_type(off);
 
 	off = kallsyms_expand_symbol(off, iter->name, ARRAY_SIZE(iter->name));
+	cleanup_symbol_name(iter->name);
 
 	return off - iter->nameoff;
 }
