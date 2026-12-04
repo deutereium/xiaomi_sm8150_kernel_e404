@@ -1,0 +1,97 @@
+name: Build Kernel
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+    inputs:
+      clang_tag:
+        description: Neutron clang build tag (antman)
+        type: string
+        default: "06092026"
+
+concurrency:
+  group: kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CLANG_TAG: ${{ inputs.clang_tag || '06092026' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: vayu
+            defconfig: vayu_defconfig
+          - device: vaybpf
+            defconfig: vayu-bpf_defconfig
+    steps:
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+        with:
+          path: kernel
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Checkout AnyKernel3
+        uses: actions/checkout@v4
+        with:
+          repository: deutereium/AnyKernel3
+          ref: vayu
+          path: AnyKernel3
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            ccache lz4 zstd file zip patchelf \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            libelf-dev libssl-dev bc bison flex python3
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ccache/.kernel
+          key: ccache-${{ matrix.device }}-${{ env.CLANG_TAG }}-${{ hashFiles('kernel/Makefile', format('kernel/arch/arm64/configs/{0}', matrix.defconfig)) }}
+          restore-keys: |
+            ccache-${{ matrix.device }}-
+            ccache-
+
+      - name: Fetch Neutron Clang ${{ env.CLANG_TAG }} (antman)
+        run: |
+          mkdir -p toolchains/neutron-clang
+          cd toolchains/neutron-clang
+          curl -sSLo antman https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman
+          chmod +x antman
+          ./antman -S=${{ env.CLANG_TAG }} --noconfirm
+          ./antman -P=glibc --noconfirm
+
+      - name: Telegram API config (optional secrets)
+        run: |
+          cat > telegram_api <<'EOF'
+          BOT_TOKEN="${{ secrets.TELEGRAM_BOT_TOKEN || '123456:placeholder' }}"
+          GROUP_ID="${{ secrets.TELEGRAM_GROUP_ID || '0' }}"
+          CHANNEL_ID="${{ secrets.TELEGRAM_CHANNEL_ID || '0' }}"
+          PRIVATE_ID="${{ secrets.TELEGRAM_PRIVATE_ID || '0' }}"
+          EOF
+
+      - name: Build kernel via compile.sh
+        run: |
+          cd kernel
+          bash compile.sh neutron ${{ matrix.device }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.device }}-${{ github.sha }}
+          path: |
+            kernel/out/RE404-*.zip
+            kernel/out/arch/arm64/boot/Image
+            kernel/out/arch/arm64/boot/dtbo.img
+            kernel/out/arch/arm64/boot/dtb.img
+          if-no-files-found: error
