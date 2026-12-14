@@ -2,13 +2,18 @@ name: Build Kernel
 
 on:
   push:
-    branches: [staging]
+    branches:
+      - staging
+      - 'ci/**'
   workflow_dispatch:
     inputs:
       clang_tag:
         description: Neutron clang build tag (antman)
         type: string
-        default: "06092026"
+        default: '06092026'
+
+permissions:
+  contents: read
 
 concurrency:
   group: kernel-${{ github.ref }}
@@ -16,6 +21,8 @@ concurrency:
 
 env:
   CLANG_TAG: ${{ inputs.clang_tag || '06092026' }}
+  TZ: Asia/Jakarta
+  TG_CHAT_ID: '8196971104'
 
 jobs:
   build:
@@ -71,19 +78,45 @@ jobs:
           ./antman -S=${{ env.CLANG_TAG }} --noconfirm
           ./antman -P=glibc --noconfirm
 
-      - name: Telegram API config (optional secrets)
+      - name: Write Telegram API config
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         run: |
-          cat > telegram_api <<'EOF'
-          BOT_TOKEN="${{ secrets.TELEGRAM_BOT_TOKEN || '123456:placeholder' }}"
-          GROUP_ID="${{ secrets.TELEGRAM_GROUP_ID || '0' }}"
-          CHANNEL_ID="${{ secrets.TELEGRAM_CHANNEL_ID || '0' }}"
-          PRIVATE_ID="${{ secrets.TELEGRAM_PRIVATE_ID || '0' }}"
-          EOF
+          if [ -z "$TG_BOT_TOKEN" ]; then
+            echo "::warning::TG_BOT_TOKEN secret is missing; compile.sh cannot deliver to Telegram"
+          fi
+          umask 077
+          {
+            echo "BOT_TOKEN=\"${TG_BOT_TOKEN:-missing}\""
+            echo "GROUP_ID=\"0\""
+            echo "CHANNEL_ID=\"0\""
+            echo "PRIVATE_ID=\"${TG_CHAT_ID}\""
+          } > telegram_api
 
-      - name: Build kernel via compile.sh
+      - name: Build via compile.sh (neutron ${{ matrix.device }})
         run: |
           cd kernel
           bash compile.sh neutron ${{ matrix.device }}
+
+      - name: Verify zip output
+        run: |
+          shopt -s nullglob
+          zips=(kernel/out/RE404-*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "::error::compile.sh finished without producing an RE404 zip"
+            exit 1
+          fi
+          for z in "${zips[@]}"; do
+            bytes=$(stat -c%s "$z")
+            echo "$(basename "$z")  $((bytes / 1048576)) MiB  sha256=$(sha256sum "$z" | cut -d' ' -f1)"
+            if [ "$bytes" -gt 50000000 ]; then
+              echo "::warning::$(basename "$z") is over Telegram's 50 MB bot upload limit"
+            fi
+          done
+
+      - name: Remove Telegram credentials
+        if: always()
+        run: rm -f telegram_api
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
