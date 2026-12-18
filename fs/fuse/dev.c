@@ -456,34 +456,42 @@ static void request_wait_answer(struct fuse_conn *fc, struct fuse_req *req)
 
 	if (!test_bit(FR_FORCE, &req->flags)) {
 		/* Only fatal signals may interrupt this */
-		/*
-		 * If the task is being frozen (e.g. during suspend), bail out
-		 * before entering an unfreezable killable sleep. The FUSE daemon
-		 * may already be frozen and unable to respond, which would cause
-		 * us to block indefinitely and prevent suspend from completing.
-		 * Returning -EINTR here allows the freezer to proceed; the
-		 * syscall will be restarted transparently after resume.
-		 */
 		if (unlikely(freezing(current))) {
-			req->out.h.error = -EINTR;
-			return;
-		}
-
-		err = wait_event_killable(req->waitq,
-					test_bit(FR_FINISHED, &req->flags));
-		if (!err)
-			return;
-
-		spin_lock(&fiq->waitq.lock);
-		/* Request is not yet in userspace, bail out */
-		if (test_bit(FR_PENDING, &req->flags)) {
-			list_del(&req->list);
+			/*
+			 * The FUSE daemon may already be frozen and unable to
+			 * reply, so do not enter the unfreezable killable
+			 * sleep. The request's out arguments may still point to
+			 * this task's stack, so it must not be left queued while
+			 * we return: cancel it if it has not reached userspace
+			 * yet, otherwise wait for the reply in the freezable
+			 * loop below.
+			 */
+			spin_lock(&fiq->waitq.lock);
+			if (test_bit(FR_PENDING, &req->flags)) {
+				list_del(&req->list);
+				spin_unlock(&fiq->waitq.lock);
+				__fuse_put_request(req);
+				req->out.h.error = -EINTR;
+				return;
+			}
 			spin_unlock(&fiq->waitq.lock);
-			__fuse_put_request(req);
-			req->out.h.error = -EINTR;
-			return;
+		} else {
+			err = wait_event_killable(req->waitq,
+					test_bit(FR_FINISHED, &req->flags));
+			if (!err)
+				return;
+
+			spin_lock(&fiq->waitq.lock);
+			/* Request is not yet in userspace, bail out */
+			if (test_bit(FR_PENDING, &req->flags)) {
+				list_del(&req->list);
+				spin_unlock(&fiq->waitq.lock);
+				__fuse_put_request(req);
+				req->out.h.error = -EINTR;
+				return;
+			}
+			spin_unlock(&fiq->waitq.lock);
 		}
-		spin_unlock(&fiq->waitq.lock);
 	}
 
 	/*
