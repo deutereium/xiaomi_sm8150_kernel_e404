@@ -26,7 +26,7 @@
 # include <openssl/provider.h>
 # include <openssl/store.h>
 #else
-# if !defined(OPENSSL_NO_ENGINE) && !defined(OPENSSL_NO_DEPRECATED_3_0)
+# if !defined(OPENSSL_NO_ENGINE) && !defined(OPENSSL_NO_DEPRECATED_3_0) && !defined(OPENSSL_IS_BORINGSSL)
 #  define USE_PKCS11_ENGINE
 #  include <openssl/engine.h>
 # endif
@@ -48,7 +48,7 @@ static const char *key_pass;
 #endif
 static BIO *wb;
 static char *cert_dst;
-int kbuild_verbose;
+static int kbuild_verbose;
 
 static void write_cert(X509 *x509)
 {
