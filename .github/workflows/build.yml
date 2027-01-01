@@ -1,7 +1,9 @@
-name: Build Kernel
+name: Build Kernel (vayu BPF)
 
 on:
   push:
+    branches: [staging]
+  pull_request:
     branches: [staging]
   workflow_dispatch:
     inputs:
@@ -10,25 +12,22 @@ on:
         type: string
         default: "06092026"
 
+permissions:
+  contents: read
+
 concurrency:
   group: kernel-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CLANG_TAG: ${{ inputs.clang_tag || '06092026' }}
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPILERCHECK: "%compiler% --version"
 
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - device: vayu
-            defconfig: vayu_defconfig
-          - device: vaybpf
-            defconfig: vayu-bpf_defconfig
+    timeout-minutes: 150
     steps:
       - name: Checkout kernel
         uses: actions/checkout@v4
@@ -43,13 +42,11 @@ jobs:
           repository: deutereium/AnyKernel3
           ref: vayu
           path: AnyKernel3
-          fetch-depth: 1
 
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            ccache lz4 zstd file zip patchelf \
+          sudo apt-get install -y -qq ccache lz4 zstd file zip patchelf \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             libelf-dev libssl-dev bc bison flex python3
 
@@ -57,29 +54,65 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ccache/.kernel
-          key: ccache-${{ matrix.device }}-${{ env.CLANG_TAG }}-${{ hashFiles('kernel/Makefile', format('kernel/arch/arm64/configs/{0}', matrix.defconfig)) }}
+          key: ccache-vaybpf-${{ env.CLANG_TAG }}-${{ github.run_id }}
           restore-keys: |
-            ccache-${{ matrix.device }}-
-            ccache-
+            ccache-vaybpf-${{ env.CLANG_TAG }}-
 
-      - name: Fetch Neutron Clang ${{ env.CLANG_TAG }} (antman)
+      - name: Fetch Neutron Clang
         run: |
           mkdir -p toolchains/neutron-clang
           cd toolchains/neutron-clang
-          curl -sSLo antman https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman
+          curl -fsSLo antman https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman
           chmod +x antman
-          ./antman -S=${{ env.CLANG_TAG }} --noconfirm
+          ./antman -S="$CLANG_TAG" --noconfirm
           ./antman -P=glibc --noconfirm
-          
-      - name: Build kernel via compile.sh
+          ./bin/clang --version
+
+      - name: Build kernel
+        working-directory: kernel
+        shell: bash
+        env:
+          ARCH: arm64
+          SUBARCH: arm64
+          KBUILD_BUILD_USER: Project113
+          KBUILD_BUILD_HOST: Workstation
+          CCACHE_DIR: ${{ github.workspace }}/ccache/.kernel
         run: |
-          cd kernel
-          bash compile.sh neutron ${{ matrix.device }}
+          export PATH="$GITHUB_WORKSPACE/toolchains/neutron-clang/bin:$PATH"
+          mkdir -p out
+          make O=out vayu-bpf_defconfig 2>&1 | tee out/kernel_compile.log
+          make -j"$(nproc)" O=out \
+            CC="ccache clang" \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
+            LLVM=1 LLVM_IAS=1 LD=ld.lld AR=llvm-ar NM=llvm-nm \
+            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            2>&1 | tee -a out/kernel_compile.log
+          ccache -s
+
+      - name: Package AnyKernel3 zip
+        run: |
+          BOOT=kernel/out/arch/arm64/boot
+          cp "$BOOT/Image" AnyKernel3/VAYBPF-Image
+          cp "$BOOT/dtbo.img" AnyKernel3/VAYBPF-dtbo.img
+          cp "$BOOT/dtb.img" AnyKernel3/VAYBPF-dtb
+          cd AnyKernel3
+          sed -i '/DEVICE_TARGET=/c\DEVICE_TARGET=vaybpf' anykernel.sh
+          zip -r9 "../kernel/out/RE404-POCO_X3_PRO-BPF-$(date +%y%m%d-%H%M).zip" \
+            META-INF tools VAYBPF* anykernel.sh
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-vaybpf-${{ github.sha }}
+          path: kernel/out/kernel_compile.log
+          if-no-files-found: ignore
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-${{ matrix.device }}-${{ github.sha }}
+          name: kernel-vaybpf-${{ github.sha }}
           path: |
             kernel/out/RE404-*.zip
             kernel/out/arch/arm64/boot/Image
